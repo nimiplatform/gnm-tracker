@@ -1,5 +1,5 @@
 import './styles/main.css';
-import { OpenXRAvatarScene } from './avatar/openxrAvatarScene';
+import { OpenXRAvatarScene, type AvatarPoseInput } from './avatar/openxrAvatarScene';
 import { ThermalGovernor } from './inference/thermalGovernor';
 import {
   GnmTracker,
@@ -13,13 +13,15 @@ import {
 import { mirrorOpenXrWeights } from './lib/openxrAvatarDriver';
 import { LandmarkOverlayRenderer } from './ui/landmarkOverlay';
 import { OpenXRRigControls } from './ui/rigControls';
+import { MotionPlayer, parseMotion, type MotionTrack } from './ui/motionPlayer';
 import type { FrameMetricSample } from './dev/remoteAgent';
 
-type InputMode = 'none' | 'camera' | 'video' | 'image';
+type InputMode = 'none' | 'camera' | 'video' | 'image' | 'motion';
 
 class GnmWebApp {
   private readonly avatarScene: OpenXRAvatarScene;
   private readonly rigControls: OpenXRRigControls;
+  private readonly motion: MotionPlayer;
   private readonly isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
   private readonly thermalGovernor = new ThermalGovernor(this.isMobile, false);
 
@@ -78,6 +80,9 @@ class GnmWebApp {
   private readonly drawer = document.getElementById('controls-drawer')!;
   private readonly chkMirror = document.getElementById('chk-mirror') as HTMLInputElement;
   private readonly chkManual = document.getElementById('chk-manual-mode') as HTMLInputElement;
+  private readonly motionInput = document.querySelector<HTMLInputElement>('#input-motion')!;
+  private readonly motionMirror = document.getElementById('btn-motion-mirror')!;
+  private readonly fileError = document.getElementById('file-error')!;
   private readonly chkThermalPacing = document.getElementById(
     'chk-thermal-pacing'
   ) as HTMLInputElement | null;
@@ -99,7 +104,12 @@ class GnmWebApp {
     this.avatarScene = new OpenXRAvatarScene(avatarCanvas);
     this.avatarScene.setRenderSmoothing(this.temporalSmoothness);
 
+    this.motion = new MotionPlayer((pose) => {
+      this.chkManual.checked = this.manualMode = false;
+      this.showPose(pose, true);
+    });
     this.rigControls = new OpenXRRigControls((rigState) => {
+      if (this.inputMode === 'motion') this.motion.manualEdit();
       if (!this.manualMode) {
         this.manualMode = true;
         this.chkManual.checked = true;
@@ -110,6 +120,7 @@ class GnmWebApp {
           headRotVec: rigState.headRotVec,
           leftEyeRotVec: rigState.leftEyeRotVec,
           rightEyeRotVec: rigState.rightEyeRotVec,
+          eyeRotationsMeasured: rigState.eyeRotationsMeasured,
           mirror: false,
         },
         true
@@ -306,26 +317,56 @@ class GnmWebApp {
     const appShell = document.getElementById('app')!;
 
     // Avatar chips
+    const avatars = document.querySelector('.dock-avatars')!;
+    new ResizeObserver(() => {
+      avatars.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    }).observe(avatars);
     document.querySelectorAll<HTMLButtonElement>('.avatar-chip[data-avatar]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const file = btn.dataset.avatar!;
-        document.querySelectorAll('.avatar-chip').forEach((c) => c.classList.remove('active'));
-        btn.classList.add('active');
-        if (!(await this.showAvatar(`./avatars/${file}`, file))) btn.classList.remove('active');
-      });
+      btn.addEventListener('click', () => this.showAvatar(`./avatars/${btn.dataset.avatar}`, btn));
     });
 
     // Custom GLB upload
     const customGlbInput = document.getElementById('input-custom-glb') as HTMLInputElement;
-    customGlbInput.addEventListener('change', async () => {
+    document.getElementById('btn-custom-glb')!.addEventListener('click', () => customGlbInput.click());
+    customGlbInput.addEventListener('change', () => {
       const file = customGlbInput.files?.[0];
       if (!file) return;
-      const blobUrl = URL.createObjectURL(file);
-      document.querySelectorAll('.avatar-chip').forEach((c) => c.classList.remove('active'));
-      await this.showAvatar(blobUrl, file.name);
-      URL.revokeObjectURL(blobUrl);
       customGlbInput.value = '';
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'avatar-chip custom-avatar';
+      chip.textContent = chip.title = file.name;
+      chip.addEventListener('click', () => this.showAvatar(file, chip));
+      void this.showAvatar(file, chip);
     });
+
+    document.getElementById('btn-motion')!.addEventListener('click', () => this.motionInput.click());
+    this.motionInput.addEventListener('change', async () => {
+      const file = this.motionInput.files?.[0];
+      if (!file) return;
+      let track: MotionTrack;
+      try {
+        const text = await file.text();
+        if (this.motionInput.files?.[0] !== file) return;
+        track = parseMotion(text);
+      } catch (err) {
+        if (this.motionInput.files?.[0] !== file) return;
+        this.motionInput.value = '';
+        this.fileError.textContent = err instanceof SyntaxError
+          ? 'Could not read motion. Choose a valid JSON file.'
+          : err instanceof Error ? err.message : 'Could not read this motion file.';
+        this.fileError.hidden = false;
+        return;
+      }
+      this.stopCurrentInput();
+      this.inputMode = 'motion';
+      this.chkMirror.checked = this.mirror = false;
+      this.motion.load(track, file.name);
+      this.motionMirror.setAttribute('aria-pressed', 'false');
+      document.querySelector('.stage-container')!.classList.add('motion-active');
+    });
+    this.motionMirror.addEventListener('click', () => this.chkMirror.click());
+    document.getElementById('btn-motion-close')!.addEventListener('click', () => this.stopCurrentInput());
 
     // Camera Start / Stop
     this.btnCamera.addEventListener('click', () => {
@@ -419,10 +460,13 @@ class GnmWebApp {
     // Drawer toggle & tabs
     const btnDrawer = document.getElementById('btn-drawer') as HTMLButtonElement;
     const toggleDrawer = (open: boolean) => {
+      if (!open) btnDrawer.focus({ preventScroll: true });
+      this.drawer.inert = !open;
       this.drawer.classList.toggle('open', open);
       appShell.classList.toggle('drawer-open', open);
       this.drawer.setAttribute('aria-hidden', String(!open));
       btnDrawer.setAttribute('aria-expanded', String(open));
+      this.avatarScene.resize();
       if (open) this.rigControls.refreshUi();
     };
     btnDrawer.addEventListener('click', () => toggleDrawer(!this.drawer.classList.contains('open')));
@@ -475,6 +519,8 @@ class GnmWebApp {
 
     this.chkManual.addEventListener('change', () => {
       this.manualMode = this.chkManual.checked;
+      if (this.manualMode) this.motion.pause();
+      else this.motion.refresh();
     });
 
     this.chkForceWasm.addEventListener('change', () => {
@@ -499,19 +545,36 @@ class GnmWebApp {
     });
   }
 
-  private async showAvatar(url: string, name: string): Promise<boolean> {
+  private async showAvatar(source: string | File, chip: HTMLButtonElement): Promise<void> {
+    const url = typeof source === 'string' ? source : URL.createObjectURL(source);
     try {
-      await this.avatarScene.loadAvatar(url);
-      return true;
+      const result = await this.avatarScene.loadAvatar(url);
+      if (result.superseded) return;
+      this.fileError.hidden = true;
+      if (!chip.isConnected) document.querySelector('.dock-avatars')!.append(chip);
+      document.querySelector('.avatar-chip.active')?.classList.remove('active');
+      chip.classList.add('active');
+      chip.scrollIntoView({ block: 'nearest', inline: 'center' });
     } catch (err) {
-      console.error(`Failed to load avatar ${name}:`, err);
-      this.pipStatus.textContent = `Could not load ${name}`;
-      this.pipStatus.classList.remove('hidden');
-      return false;
+      console.error('Failed to load avatar:', err);
+      this.fileError.textContent = `Could not load ${chip.textContent}. Choose a valid GLB avatar.`;
+      this.fileError.hidden = false;
+    } finally {
+      if (typeof source !== 'string') URL.revokeObjectURL(url);
     }
   }
 
   private updateMirrorClasses(): void {
+    if (this.inputMode === 'motion') {
+      this.motionMirror.setAttribute('aria-pressed', String(this.mirror));
+      if (this.manualMode) {
+        // The sliders already hold the displayed (possibly mirrored) pose.
+        const { weights, ...rotation } = this.rigControls.state;
+        this.showPose({ openxrWeights: weights, ...rotation }, true, true);
+      } else {
+        this.motion.refresh();
+      }
+    }
     const mirrorPreview = this.mirror && this.inputMode === 'camera';
     this.videoEl.classList.toggle('mirrored', mirrorPreview);
     this.imageEl.classList.toggle('mirrored', mirrorPreview);
@@ -519,6 +582,10 @@ class GnmWebApp {
   }
 
   stopCurrentInput(): void {
+    this.motionInput.value = '';
+    this.motion.clear();
+    this.fileError.hidden = true;
+    document.querySelector('.stage-container')!.classList.remove('motion-active');
     this.inferenceLoopToken++;
     this.inferenceActive = false;
     this.inputMode = 'none';
@@ -877,25 +944,26 @@ class GnmWebApp {
     );
   }
 
-  private showPose(frame: TrackingFrame, immediate: boolean): void {
+  private showPose(frame: Omit<AvatarPoseInput, 'mirror'>, immediate: boolean, mirror = this.mirror): void {
     const { openxrWeights, headRotVec, leftEyeRotVec, rightEyeRotVec } = frame;
-    this.avatarScene.setPose(
-      { openxrWeights, headRotVec, leftEyeRotVec, rightEyeRotVec, mirror: this.mirror },
-      immediate
-    );
+    this.avatarScene.setPose({
+      openxrWeights, headRotVec, leftEyeRotVec, rightEyeRotVec, mirror,
+      eyeRotationsMeasured: frame.eyeRotationsMeasured,
+    }, immediate);
 
     // The rig sliders edit the avatar's own channels, so they follow the mirrored pose.
-    const flip = (v: Float32Array) => (this.mirror ? new Float32Array([v[0], -v[1], -v[2]]) : v);
+    const flip = (v: Float32Array) => (mirror ? new Float32Array([v[0], -v[1], -v[2]]) : v);
     this.rigControls.syncFromTracking({
-      weights: this.mirror ? mirrorOpenXrWeights(openxrWeights) : openxrWeights,
+      weights: mirror ? mirrorOpenXrWeights(openxrWeights) : openxrWeights,
       headRotVec: flip(headRotVec),
-      leftEyeRotVec: flip(this.mirror ? rightEyeRotVec : leftEyeRotVec),
-      rightEyeRotVec: flip(this.mirror ? leftEyeRotVec : rightEyeRotVec),
+      leftEyeRotVec: flip(mirror ? rightEyeRotVec : leftEyeRotVec),
+      rightEyeRotVec: flip(mirror ? leftEyeRotVec : rightEyeRotVec),
+      eyeRotationsMeasured: frame.eyeRotationsMeasured,
     });
 
     // Update slider readouts at ~12 Hz when the OpenXR Rig drawer is open
     const now = performance.now();
-    if (this.drawer.classList.contains('open') && now - this.lastUiSync > 80) {
+    if (this.drawer.classList.contains('open') && (immediate || now - this.lastUiSync > 80)) {
       this.rigControls.refreshUi();
       this.lastUiSync = now;
     }

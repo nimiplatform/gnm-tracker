@@ -1,10 +1,13 @@
 import { OPENXR_EXPRESSION_NAMES, OpenXRIdx, applyEyeLookConverter } from '../gnm/openxrPostprocess';
+import { eyeAngleFromWeights } from '../lib/openxrAvatarDriver';
+import panel from './rigPanel.html?raw';
 
 export interface ManualRigState {
   weights: Float32Array;
   headRotVec: Float32Array;
   leftEyeRotVec: Float32Array;
   rightEyeRotVec: Float32Array;
+  eyeRotationsMeasured?: boolean;
 }
 
 const PRESETS: Record<string, Partial<Record<string, number>>> = {
@@ -94,6 +97,7 @@ export class OpenXRRigControls {
   private readonly eyePitchVal: HTMLElement;
 
   constructor(private readonly onManualEdit: (state: ManualRigState) => void) {
+    document.getElementById('tab-rig')!.innerHTML = panel;
     const container = document.getElementById('blendshape-sliders')!;
     const filterInput = document.getElementById('input-blendshape-filter') as HTMLInputElement;
 
@@ -137,9 +141,15 @@ export class OpenXRRigControls {
       input.addEventListener('input', () => {
         const v = Number(input.value);
         this.state.weights[i] = v;
-        // Individual gaze channels supersede the paired eye controls.
+        // A single channel only replaces its own eye and axis.
         if (i >= OpenXRIdx.EYES_LOOK_DOWN_L && i <= OpenXRIdx.EYES_LOOK_UP_R) {
-          this.clearEyeRotation();
+          const side = i % 2 ? 1 : 0;
+          const eye = side ? this.state.rightEyeRotVec : this.state.leftEyeRotVec;
+          if (this.state.eyeRotationsMeasured || eye.some(Boolean)) {
+            const axis = i >= OpenXRIdx.EYES_LOOK_LEFT_L && i <= OpenXRIdx.EYES_LOOK_RIGHT_R ? 1 : 0;
+            eye[axis] = eyeAngleFromWeights(this.state.weights, side, axis);
+            this.refreshUi();
+          }
         }
         val.textContent = v.toFixed(2);
         this.onManualEdit(this.state);
@@ -165,53 +175,21 @@ export class OpenXRRigControls {
       }
     });
 
-    const onPoseInput = (event: Event) => {
-      const deg2rad = Math.PI / 180;
-      const hy = Number(this.headYawInput.value);
-      const hp = Number(this.headPitchInput.value);
-      const hr = Number(this.headRollInput.value);
-      const ey = Number(this.eyeYawInput.value);
-      const ep = Number(this.eyePitchInput.value);
-
-      this.headYawVal.textContent = `${hy}°`;
-      this.headPitchVal.textContent = `${hp}°`;
-      this.headRollVal.textContent = `${hr}°`;
-      this.eyeYawVal.textContent = `${ey}°`;
-      this.eyePitchVal.textContent = `${ep}°`;
-
-      this.state.headRotVec[0] = hp * deg2rad;
-      this.state.headRotVec[1] = hy * deg2rad;
-      this.state.headRotVec[2] = hr * deg2rad;
-
-      if (event.target !== this.eyeYawInput && event.target !== this.eyePitchInput) {
+    // The sliders display rounded, bounded angles. Only read the edited axis.
+    for (const [input, label, axis, target] of [
+      [this.headPitchInput, this.headPitchVal, 0, 'head'],
+      [this.headYawInput, this.headYawVal, 1, 'head'],
+      [this.headRollInput, this.headRollVal, 2, 'head'],
+      [this.eyePitchInput, this.eyePitchVal, 0, 'eyes'],
+      [this.eyeYawInput, this.eyeYawVal, 1, 'eyes'],
+    ] as const) {
+      input.addEventListener('input', () => {
+        const radians = Number(input.value) * Math.PI / 180;
+        label.textContent = `${input.value}°`;
+        if (target === 'head') this.state.headRotVec[axis] = radians;
+        else this.setEyeAngle(axis, radians);
         this.onManualEdit(this.state);
-        return;
-      }
-
-      this.state.leftEyeRotVec[0] = ep * deg2rad;
-      this.state.leftEyeRotVec[1] = ey * deg2rad;
-      this.state.leftEyeRotVec[2] = 0;
-      this.state.rightEyeRotVec[0] = ep * deg2rad;
-      this.state.rightEyeRotVec[1] = ey * deg2rad;
-      this.state.rightEyeRotVec[2] = 0;
-
-      // Use the same angular ranges as GNM without changing manual blinks.
-      const gaze = new Float32Array(68);
-      applyEyeLookConverter(gaze, this.state.leftEyeRotVec, this.state.rightEyeRotVec);
-      const start = OpenXRIdx.EYES_LOOK_DOWN_L;
-      this.state.weights.set(gaze.subarray(start, OpenXRIdx.EYES_LOOK_UP_R + 1), start);
-      this.syncSlidersFromWeights(this.state.weights);
-      this.onManualEdit(this.state);
-    };
-
-    for (const el of [
-      this.headYawInput,
-      this.headPitchInput,
-      this.headRollInput,
-      this.eyeYawInput,
-      this.eyePitchInput,
-    ]) {
-      el.addEventListener('input', onPoseInput);
+      });
     }
 
     document.querySelectorAll<HTMLButtonElement>('.preset-btn').forEach((btn) => {
@@ -226,7 +204,31 @@ export class OpenXRRigControls {
     });
   }
 
+  private setEyeAngle(axis: 0 | 1, radians: number): void {
+    const { leftEyeRotVec, rightEyeRotVec, weights } = this.state;
+    // Keep the driver's weights-only rotation when switching to angles.
+    // A recorded zero, like any other measured value, must survive the edit.
+    if (!this.state.eyeRotationsMeasured) {
+      const other = axis === 0 ? 1 : 0;
+      if (!leftEyeRotVec.some(Boolean)) leftEyeRotVec[other] = eyeAngleFromWeights(weights, 0, other);
+      if (!rightEyeRotVec.some(Boolean)) rightEyeRotVec[other] = eyeAngleFromWeights(weights, 1, other);
+    }
+    this.state.eyeRotationsMeasured = true;
+    leftEyeRotVec[axis] = rightEyeRotVec[axis] = radians;
+    const gaze = new Float32Array(68);
+    applyEyeLookConverter(gaze, leftEyeRotVec, rightEyeRotVec);
+    const directions = axis === 0
+      ? [OpenXRIdx.EYES_LOOK_DOWN_L, OpenXRIdx.EYES_LOOK_UP_L]
+      : [OpenXRIdx.EYES_LOOK_LEFT_L, OpenXRIdx.EYES_LOOK_RIGHT_L];
+    for (const left of directions) {
+      weights[left] = gaze[left];
+      weights[left + 1] = gaze[left + 1];
+    }
+    this.refreshUi();
+  }
+
   private clearEyeRotation(): void {
+    this.state.eyeRotationsMeasured = false;
     this.state.leftEyeRotVec.fill(0);
     this.state.rightEyeRotVec.fill(0);
     this.eyeYawInput.value = this.eyePitchInput.value = '0';
@@ -269,6 +271,7 @@ export class OpenXRRigControls {
     this.state.headRotVec.set(pose.headRotVec);
     this.state.leftEyeRotVec.set(pose.leftEyeRotVec);
     this.state.rightEyeRotVec.set(pose.rightEyeRotVec);
+    this.state.eyeRotationsMeasured = pose.eyeRotationsMeasured;
   }
 
   /** Shows the current state in all sliders. */

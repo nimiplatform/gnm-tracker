@@ -57,6 +57,41 @@ interface MorphBinding {
   openxrToMorphs: Int16Array;
 }
 
+// A skinned head can use gaze morphs for surrounding tissue while the joints
+// alone rotate the eyes. Prove this from the GLB, including split primitives.
+function hasSkinOnlyGaze(bindings: MorphBinding[], left: BoneSlot, right: BoneSlot): boolean {
+  let leftSkinned = false;
+  let rightSkinned = false;
+  const covered = new Set<number>();
+  for (const { mesh, openxrToMorphs } of bindings) {
+    const { geometry } = mesh;
+    const { skinIndex, skinWeight } = geometry.attributes;
+    const skeleton = (mesh as THREE.SkinnedMesh).skeleton;
+    if (!skeleton || !skinIndex || !skinWeight || !geometry.morphTargetsRelative) return false;
+    const leftIndex = skeleton.bones.findIndex(bone => bone === left.bone);
+    const rightIndex = skeleton.bones.findIndex(bone => bone === right.bone);
+    for (let v = 0; v < skinIndex.count; v++) {
+      let eye = false;
+      for (let j = 0; j < skinIndex.itemSize; j++) {
+        if (skinWeight.getComponent(v, j) <= 0.5) continue;
+        const joint = skinIndex.getComponent(v, j);
+        if (joint === leftIndex) eye = leftSkinned = true;
+        if (joint === rightIndex) eye = rightSkinned = true;
+      }
+      for (let i = OpenXRIdx.EYES_LOOK_DOWN_L; i <= OpenXRIdx.EYES_LOOK_UP_R; i++) {
+        const delta = geometry.morphAttributes.position?.[openxrToMorphs[i]];
+        if (!delta) continue;
+        // Ignore sub-micrometre residuals on metre-scale glTF meshes.
+        const x = delta.getX(v), y = delta.getY(v), z = delta.getZ(v);
+        if (x * x + y * y + z * z <= 1e-12) continue;
+        if (eye) return false;
+        covered.add(i);
+      }
+    }
+  }
+  return leftSkinned && rightSkinned && covered.size === 8;
+}
+
 function normalizeName(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
@@ -219,6 +254,18 @@ export function mirrorOpenXrWeights(weights: Float32Array): Float32Array {
   return Float32Array.from(MIRROR_INDEX_MAP, (source) => weights[source] ?? 0);
 }
 
+/** Invert applyEyeLookConverter's directional scales for a weights-only gaze. */
+export function eyeAngleFromWeights(w: Float32Array, side: 0 | 1, axis: 0 | 1): number {
+  const deg = Math.PI / 180;
+  if (axis === 0) {
+    return deg * (30 * w[OpenXRIdx.EYES_LOOK_DOWN_L + side] - 15 * w[OpenXRIdx.EYES_LOOK_UP_L + side]);
+  }
+  return deg * (
+    (side ? 30 : 35) * w[OpenXRIdx.EYES_LOOK_LEFT_L + side] -
+    (side ? 35 : 30) * w[OpenXRIdx.EYES_LOOK_RIGHT_L + side]
+  );
+}
+
 /**
  * Reusable Three.js character driver that binds ANY rigged `THREE.Object3D`
  * (Khronos OpenXR 68, Apple ARKit 52 / Ready Player Me / Blender, or custom-named rigs)
@@ -230,7 +277,7 @@ export class OpenXRAvatarDriver {
   private readonly morphBindings: MorphBinding[] = [];
   private readonly neckFractions: readonly number[];
 
-  private readonly lidFollow: boolean;
+  private readonly lidFollow: 'bundled' | 'skin' | 'off';
   private readonly lipSeal: boolean;
   private mirror: boolean;
   private smoothingLerp: number;
@@ -250,9 +297,6 @@ export class OpenXRAvatarDriver {
 
   constructor(avatarRoot: THREE.Object3D, options: AvatarDriverOptions = {}) {
     this.root = avatarRoot;
-    // The bundled avatars use gaze morphs for lids only. Other rigs may
-    // rotate the eyeball itself with these morphs, duplicating joint motion.
-    this.lidFollow = avatarRoot.userData.gnm_lid_follow === true;
     this.lipSeal = avatarRoot.userData.gnm_lip_seal === true;
     this.mirror = options.mirror ?? true;
     const alpha = options.smoothing ?? 0.35;
@@ -338,6 +382,10 @@ export class OpenXRAvatarDriver {
       }
     });
 
+    const [, , , left, right] = this.boneSlots;
+    this.lidFollow = avatarRoot.userData.gnm_lid_follow === true
+      ? 'bundled'
+      : left && right && hasSkinOnlyGaze(this.morphBindings, left, right) ? 'skin' : 'off';
     this.stats = {
       matchedMorphs: maxMatched,
       matchedMeshes: this.morphBindings.length,
@@ -385,6 +433,8 @@ export class OpenXRAvatarDriver {
 
   /**
    * Feeds a `TrackingFrame` from `GnmTracker` into this character.
+   * For recorded poses, set `eyeRotationsMeasured` to honor a neutral eye
+   * rotation even when the corresponding gaze morphs are nonzero.
    * Call `update(dtSec)` inside your Three.js render loop for smooth interpolation,
    * or pass `immediate = true` to apply synchronously right away.
    */
@@ -392,7 +442,7 @@ export class OpenXRAvatarDriver {
     frame: Pick<
       TrackingFrame,
       'valid' | 'openxrWeights' | 'headRotVec' | 'leftEyeRotVec' | 'rightEyeRotVec'
-    >,
+    > & { eyeRotationsMeasured?: boolean },
     immediate = false
   ): void {
     if (!frame.valid) return;
@@ -427,8 +477,8 @@ export class OpenXRAvatarDriver {
 
     const lSrc = mirror ? rightEyeRotVec : leftEyeRotVec;
     const rSrc = mirror ? leftEyeRotVec : rightEyeRotVec;
-    this.setGaze(lSrc, 0, this.targetLeftEyeQuat);
-    this.setGaze(rSrc, 1, this.targetRightEyeQuat);
+    this.setGaze(lSrc, 0, this.targetLeftEyeQuat, frame.eyeRotationsMeasured);
+    this.setGaze(rSrc, 1, this.targetRightEyeQuat, frame.eyeRotationsMeasured);
 
     if (immediate) {
       this.currentWeights.set(this.targetWeights);
@@ -471,26 +521,23 @@ export class OpenXRAvatarDriver {
     this.applyCurrentPoseToRig();
   }
 
-  private setGaze(vector: Float32Array, side: 0 | 1, out: THREE.Quaternion): void {
+  private setGaze(vector: Float32Array, side: 0 | 1, out: THREE.Quaternion, measured = false): void {
     const w = this.targetWeights;
     // Prefer the measured rotation. For weights-only input invert the gaze
     // scales from applyEyeLookConverter, after mirroring both side and direction.
     let pitch = vector[0];
     let yaw = this.mirror ? -vector[1] : vector[1];
-    if (!pitch && !yaw) {
-      const deg = Math.PI / 180;
-      pitch = deg * (30 * w[OpenXRIdx.EYES_LOOK_DOWN_L + side] - 15 * w[OpenXRIdx.EYES_LOOK_UP_L + side]);
-      yaw = deg * (
-        (side ? 30 : 35) * w[OpenXRIdx.EYES_LOOK_LEFT_L + side] -
-        (side ? 35 : 30) * w[OpenXRIdx.EYES_LOOK_RIGHT_L + side]
-      );
+    const roll = this.mirror ? -vector[2] : vector[2];
+    if (!measured && !pitch && !yaw && !roll) {
+      pitch = eyeAngleFromWeights(w, side, 0);
+      yaw = eyeAngleFromWeights(w, side, 1);
     }
-    this.setQuatFromAxisAngleVec(pitch, yaw, 0, out);
-    if (!this.boneSlots[3 + side]) return;
+    this.setQuatFromAxisAngleVec(pitch, yaw, roll, out);
+    if (!this.boneSlots[3 + side] || this.lidFollow === 'skin') return;
     for (let i = OpenXRIdx.EYES_LOOK_DOWN_L + side; i <= OpenXRIdx.EYES_LOOK_UP_R; i += 2) {
-      w[i] *= this.lidFollow ? 1 - w[OpenXRIdx.EYES_CLOSED_L + side] : 0;
+      w[i] *= this.lidFollow === 'bundled' ? 1 - w[OpenXRIdx.EYES_CLOSED_L + side] : 0;
     }
-    if (this.lidFollow) {
+    if (this.lidFollow === 'bundled') {
       // A blink already spans the whole globe. Fade the competing lid motions
       // so simultaneous squint, widening and gaze cannot invert the lids.
       const open = 1 - w[OpenXRIdx.EYES_CLOSED_L + side];

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GNM Tracker</title>
+    <link id="favicon" rel="icon" type="image/png" />
+  </head>
+  <body>
+    <main id="app" class="app-shell">
+      <section class="stage-container" aria-label="Avatar studio">
+        <div id="viewport">
+          <canvas id="avatar-canvas" class="avatar-canvas" aria-label="3D avatar. Drag to rotate and scroll to zoom."></canvas>
+        </div>
+        <aside id="comparison" aria-label="Original video" hidden>
+          <video id="reference" muted playsinline preload="auto"></video>
+          <button id="remove-video" class="text-btn">Hide video</button>
+        </aside>
+        <header class="top-bar">
+          <div class="brand-block">
+            <img id="brand-icon" width="28" height="28" alt="" />
+            <h1 class="brand-title">GNM Tracker</h1>
+          </div>
+          <div class="dock-row">
+            <button id="projects" class="action-btn">Projects</button>
+            <button id="save" class="action-btn">Save project</button>
+          </div>
+        </header>
+        <div class="messages">
+          <div id="notice" role="status" hidden></div>
+          <div id="error" role="alert" hidden></div>
+          <div id="task" hidden>
+            <span id="task-status" role="status"></span>
+            <button id="cancel-task" class="text-btn">Cancel</button>
+            <button id="resume-task" class="text-btn" hidden>Check result</button>
+            <button id="apply-result" class="text-btn" hidden></button>
+            <button id="forget-task" class="text-btn" hidden>Forget request</button>
+          </div>
+        </div>
+        <nav class="control-dock" aria-label="Studio controls">
+          <div class="dock-row dock-top-strip">
+            <div class="dock-avatars" role="group" aria-label="Choose a character"></div>
+            <button id="add-avatar" class="avatar-chip upload-chip">Add GLB</button>
+            <input id="avatar-input" type="file" accept=".glb" hidden />
+          </div>
+          <div class="dock-row motion-only">
+            <span id="motion-name" class="mono-stat"></span>
+            <span id="motion-status" class="mono-stat"></span>
+            <button id="compare" class="text-btn" title="Choose the original MP4 for local playback">Compare video</button>
+            <input id="compare-input" type="file" accept="video/mp4" hidden />
+            <button id="close-motion" class="text-btn">Close motion</button>
+          </div>
+          <div class="dock-row motion-only">
+            <button id="btn-motion-play" class="action-btn primary">Play</button>
+            <input id="motion-seek" type="range" min="0" step="any" aria-label="Motion timeline" />
+            <span id="motion-time" class="mono-stat"></span>
+          </div>
+          <div class="dock-row dock-actions">
+            <button id="track-video" class="action-btn primary">Track video</button>
+            <button id="new-head" class="action-btn">New head</button>
+            <button id="open-motion" class="action-btn" title="Open a local motion JSON file">Open motion</button>
+            <input id="motion-input" type="file" accept=".json,application/json" hidden />
+            <button id="btn-motion-mirror" class="action-btn" aria-pressed="false">Mirror</button>
+            <button id="pose" class="action-btn" aria-controls="rig" aria-expanded="false">Pose</button>
+          </div>
+        </nav>
+      </section>
+
+      <aside id="rig" class="controls-drawer" inert>
+        <header class="drawer-header">
+          <h2>Pose</h2>
+          <button id="close-rig" class="close-btn" aria-label="Close pose controls">✕</button>
+        </header>
+        <div id="tab-rig" class="drawer-panel active"></div>
+      </aside>
+
+      <dialog id="motion-dialog">
+        <form method="dialog">
+          <h2>Track a facial performance</h2>
+          <p>Tracking requires a Windows x64 PC with a CUDA-capable NVIDIA GPU. Offline analysis may take several minutes.</p>
+          <p>Choose an MP4 with one person and one 8-bit H.264 video stream in 4:2:0 format. The recording replaces the current motion.</p>
+          <p>Processing stays on this PC. The video is a temporary input. Projects save the motion without the original video or audio.</p>
+          <label for="video">Up to 256 MiB, 300 frames and 160 million pixels in total. Each frame can contain up to 2,073,600 pixels, with a long side up to 1,920 pixels and an aspect ratio up to 4:1.</label>
+          <input id="video" type="file" accept="video/mp4" required />
+          <footer>
+            <button value="cancel" class="action-btn" formnovalidate>Cancel</button>
+            <button value="create" class="action-btn primary">Track video</button>
+          </footer>
+        </form>
+      </dialog>
+      <dialog id="head-dialog">
+        <form method="dialog">
+          <h2>Create a head from a portrait</h2>
+          <p>Reconstruction uses the CPU on your Windows x64 PC.</p>
+          <p>Choose a clear photo of one person. The head will have basic colors, without hair or photo textures.</p>
+          <p>Processing stays on this PC. The photo is a temporary input and is not saved in your project.</p>
+          <label for="photo">JPEG or PNG · up to 32 MiB and 16 million pixels · maximum aspect ratio 4:1 in either orientation</label>
+          <input id="photo" type="file" accept="image/jpeg,image/png" required />
+          <footer>
+            <button value="cancel" class="action-btn" formnovalidate>Cancel</button>
+            <button value="create" class="action-btn primary">Create head</button>
+          </footer>
+        </form>
+      </dialog>
+      <dialog id="save-dialog">
+        <form method="dialog">
+          <h2>Save a project</h2>
+          <p>Save a new copy with this character, pose or recording and playback position on this PC.</p>
+          <label for="project-name">Project name</label>
+          <input id="project-name" type="text" required maxlength="64" pattern=".*\S.*" />
+          <footer>
+            <button value="cancel" class="action-btn" formnovalidate>Cancel</button>
+            <button value="save" class="action-btn primary">Save copy</button>
+          </footer>
+        </form>
+      </dialog>
+      <dialog id="open-dialog">
+        <h2>Projects</h2>
+        <p id="open-hint"></p>
+        <div id="project-list"></div>
+        <form method="dialog"><button class="action-btn">Close</button></form>
+      </dialog>
+    </main>
+    <nimi-shell></nimi-shell>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,128 @@
+[hidden] { display: none !important; }
+.stage-container { container-type: inline-size; }
+#viewport { position: absolute; inset: 20px 0 70px; }
+.motion-active #viewport { bottom: 140px; }
+#comparison {
+  position: absolute;
+  top: 64px;
+  right: 14px;
+  width: min(28%, 264px);
+  text-align: center;
+  background: var(--bg-surface-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+#reference { display: block; width: 100%; max-height: calc(100dvh - 350px); }
+#remove-video { min-height: 32px; }
+.stage-container.comparing #viewport { right: min(28%, 264px); }
+.comparing #compare { display: none; }
+.comparing #reference.mirrored { transform: scaleX(-1); }
+button { font: inherit; }
+button:disabled { cursor: wait; opacity: .55; }
+.top-bar, .top-bar .dock-row { pointer-events: auto; }
+.top-bar .action-btn, dialog, .messages > div { background: var(--bg-surface-solid); }
+.top-bar .action-btn:hover { background: var(--bg-elevated); }
+.brand-block { padding: 5px 12px 5px 6px; }
+.dock-avatars { scrollbar-width: thin; }
+.dock-avatars::-webkit-scrollbar { display: block; height: 5px; }
+.dock-avatars::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px; }
+#motion-name { color: var(--accent); flex: 1; }
+#close-motion, #compare { white-space: nowrap; }
+.messages {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(90%, 540px);
+  text-align: center;
+  font-size: 13px;
+  z-index: 5;
+}
+.messages > div {
+  border: 1px solid var(--border-strong);
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-panel);
+  overflow-wrap: anywhere;
+}
+#error { color: #ffaca5; }
+#task button { margin-left: 12px; }
+dialog {
+  width: min(420px, 90vw);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--text-primary);
+  padding: 24px;
+  box-shadow: var(--shadow-panel);
+}
+dialog::backdrop { background: #07090d9c; }
+h2 { margin: 0; font-size: 18px; }
+dialog p, dialog label, #project-list time {
+  color: var(--text-secondary);
+  line-height: 1.5;
+  font-size: 13px;
+}
+dialog input {
+  display: block;
+  width: 100%;
+  margin: 8px 0 20px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-stage);
+  border: 1px solid var(--border-strong);
+  color: inherit;
+  font: inherit;
+}
+dialog footer { display: flex; gap: 10px; }
+#open-dialog { width: min(600px, 94vw); }
+#project-list { max-height: 48vh; overflow: auto; margin: 12px 0; }
+.project-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.project-open {
+  display: grid;
+  justify-content: start;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .project-row { grid-template-columns: 1fr 1fr; margin-bottom: 16px; }
+  .project-open { grid-column: 1 / -1; }
+}
+@media (max-width: 350px) {
+  .project-row { grid-template-columns: 1fr; margin-bottom: 16px; }
+}
+
+@container (max-width: 505px) {
+  .dock-actions { display: grid; grid-template-columns: repeat(6, 1fr); }
+  .dock-actions .action-btn { grid-column: span 2; padding-inline: 4px; }
+  .dock-actions :is(#btn-motion-mirror, #pose) { grid-column: span 3; }
+  .motion-active #viewport { bottom: 185px; }
+  .motion-only:has(#motion-status) { flex-wrap: wrap; }
+  #motion-name { min-width: 60%; }
+}
+
+@container (max-width: 355px) {
+  .brand-block { padding: 4px; }
+  .brand-title { display: none; }
+}
+
+@media (max-height: 600px) {
+  .control-dock { gap: 4px; padding: 6px; }
+  .action-btn { min-height: 34px; }
+}
+
+@media (max-width: 640px) {
+  .controls-drawer { height: 50dvh; }
+  /* Keep the reset button and slider ends clear of the mobile shell handle. */
+  .drawer-panel, .drawer-header { padding-right: 68px; }
+  .group-header-row { flex-wrap: wrap; }
+  .drawer-open .control-dock { display: none; }
+  .drawer-open .stage-container #viewport { inset: 44px 0 50dvh; }
+  .drawer-open #comparison { display: none; }
+}

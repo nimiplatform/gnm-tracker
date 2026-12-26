@@ -11,6 +11,8 @@ export interface AvatarPoseInput {
   leftEyeRotVec: Float32Array;
   /** Right eye rotation axis-angle `[rx, ry, rz]` in Y-up space. */
   rightEyeRotVec: Float32Array;
+  /** A measured zero is neutral, even when a lid morph is active. */
+  eyeRotationsMeasured?: boolean;
   /** If true, mirrors horizontal yaw, roll, eye gaze, and L/R blendshapes. */
   mirror: boolean;
 }
@@ -55,6 +57,7 @@ export class OpenXRAvatarScene {
     headRotVec: new Float32Array(3),
     leftEyeRotVec: new Float32Array(3),
     rightEyeRotVec: new Float32Array(3),
+    eyeRotationsMeasured: false,
     mirror: false,
   };
   private rafId = 0;
@@ -222,33 +225,51 @@ export class OpenXRAvatarScene {
    * `superseded: true`.
    */
   async loadAvatar(
-    url: string
+    url: string,
+    options: { selfContained?: boolean; signal?: AbortSignal } = {}
   ): Promise<{ matchedMorphs: number; matchedBones: number; superseded?: boolean }> {
     const request = ++this.loadRequest;
-    const gltf = await this.loader.loadAsync(url);
-    if (request !== this.loadRequest || this.disposed) {
+    const loader = options.selfContained
+      ? new GLTFLoader(new THREE.LoadingManager().setURLModifier(resource => {
+          if (resource === url || resource.startsWith('blob:') || resource.startsWith('data:')) {
+            return resource;
+          }
+          throw new Error('Choose a self-contained GLB with embedded textures and buffers.');
+        }))
+      : this.loader;
+    const gltf = await loader.loadAsync(url);
+    if (request !== this.loadRequest || this.disposed || options.signal?.aborted) {
       this.disposeObject(gltf.scene);
       return { matchedMorphs: 0, matchedBones: 0, superseded: true };
     }
 
-    if (this.avatarRoot) {
-      this.scene.remove(this.avatarRoot);
-      this.disposeObject(this.avatarRoot);
-      this.avatarRoot = null;
-    }
-
     const root = gltf.scene;
-    this.scene.add(root);
-    this.avatarRoot = root;
-
-    this.driver = new OpenXRAvatarDriver(root, {
+    const driver = new OpenXRAvatarDriver(root, {
       mirror: this.pose.mirror,
       smoothing: this.smoothing,
     });
+    if (options.selfContained && !driver.stats.matchedMorphs) {
+      this.disposeObject(root);
+      throw new Error('Choose a rigged GLB with OpenXR or ARKit expressions.');
+    }
+    this.clearAvatar();
+    this.scene.add(root);
+    this.avatarRoot = root;
+    this.driver = driver;
     this.frameAvatar(root, root.userData);
     this.driver.applyFrame(this.pose, true);
     const { matchedMorphs, matchedBones } = this.driver.stats;
     return { matchedMorphs, matchedBones };
+  }
+
+  clearAvatar(): void {
+    this.loadRequest++;
+    if (this.avatarRoot) {
+      this.scene.remove(this.avatarRoot);
+      this.disposeObject(this.avatarRoot);
+    }
+    this.avatarRoot = null;
+    this.driver = null;
   }
 
   private frameAvatar(root: THREE.Object3D, extras: Record<string, unknown> | undefined): void {
@@ -288,6 +309,7 @@ export class OpenXRAvatarScene {
     this.pose.headRotVec.set(input.headRotVec);
     this.pose.leftEyeRotVec.set(input.leftEyeRotVec);
     this.pose.rightEyeRotVec.set(input.rightEyeRotVec);
+    this.pose.eyeRotationsMeasured = input.eyeRotationsMeasured ?? false;
     this.pose.mirror = input.mirror;
     this.driver?.setMirror(input.mirror);
     this.driver?.applyFrame(this.pose, immediate);

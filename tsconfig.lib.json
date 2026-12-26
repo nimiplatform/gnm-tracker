@@ -8,6 +8,6 @@
     "rootDir": "src",
     "allowImportingTsExtensions": false
   },
-  "include": ["src/index.ts", "src/core.ts", "src/lib/**/*", "src/avatar/**/*", "src/gnm/**/*", "src/inference/**/*", "src/ui/**/*"],
+  "include": ["src/index.ts", "src/core.ts", "src/lib/**/*", "src/avatar/**/*", "src/gnm/**/*", "src/inference/**/*", "src/ui/**/*", "src/vite-env.d.ts"],
   "exclude": ["src/main.ts", "src/dev/**/*"]
 }

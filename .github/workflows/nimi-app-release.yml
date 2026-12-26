@@ -1,0 +1,471 @@
+# Managed by @nimiplatform/app-tools. Do not edit manually.
+name: nimi-app-release
+on:
+  pull_request:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '>=24.24.0 <25.0.0'
+          check-latest: true
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec nimi-app sync
+      - run: test -z "$(git status --porcelain)"
+      - run: pnpm exec nimi-app check --json > .nimi-targets.json
+      - name: Require tag/version lockstep
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: node -e "const p=require('./package.json'); if (process.env.GITHUB_REF_NAME !== ('v' + p.version)) throw new Error('tag_version_mismatch')"
+      - name: Require annotated tag bound to this commit
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        run: |
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{}")" = "$GITHUB_SHA"
+      - name: Require tagged commit on canonical default branch
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          NIMI_APP_CANONICAL_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          test -n "$NIMI_APP_CANONICAL_BRANCH"
+          git fetch --no-tags origin "refs/heads/$NIMI_APP_CANONICAL_BRANCH:refs/remotes/origin/$NIMI_APP_CANONICAL_BRANCH"
+          git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$NIMI_APP_CANONICAL_BRANCH"
+      - name: Run production release preflight
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: pnpm exec nimi-app check --production
+      - id: targets
+        shell: bash
+        run: |
+          targets=$(jq -ce .targets .nimi-targets.json)
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+  policy:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Require protected tags and immutable releases
+        id: protection
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.NIMI_REPOSITORY_ADMIN_TOKEN }}
+        shell: node {0}
+        run: |
+          const { execFileSync } = require("node:child_process");
+          const { appendFileSync } = require("node:fs");
+          const env = process.env;
+          const fail = (title, lines) => {
+            console.log(`::error title=${title}::${lines[0]}`);
+            for (const line of lines.slice(1)) console.log(line);
+            process.exit(1);
+          };
+          if (!env.GH_TOKEN) {
+            fail("Missing release setup", [
+              "Add the repository Actions secret NIMI_REPOSITORY_ADMIN_TOKEN before publishing.",
+              "Create a fine-grained personal access token at https://github.com/settings/personal-access-tokens/new",
+              `Select the repository owner and only ${env.GITHUB_REPOSITORY}. Grant repository Administration: Read-only.`,
+              `Save its value as NIMI_REPOSITORY_ADMIN_TOKEN at https://github.com/${env.GITHUB_REPOSITORY}/settings/secrets/actions`,
+              "See Publishing on GitHub in the App Tools README.",
+              "Then open this Actions run and choose Re-run failed jobs. Keep the existing tag.",
+            ]);
+          }
+          const repo = env.GITHUB_REPOSITORY || "";
+          const tag = env.GITHUB_REF_NAME || "";
+          if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/.test(repo)
+              || !/^v[^\x00-\x1f\x7f/\s]+$/.test(tag) || env.GITHUB_REF !== `refs/tags/${tag}`) {
+            fail("Release settings inaccessible", ["Unexpected repository or version tag reference."]);
+          }
+          const api = (endpoint, extra = []) => {
+            try {
+              return JSON.parse(execFileSync("gh", ["api", ...extra, endpoint], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+            } catch {
+              fail("Release settings inaccessible", [
+                "Check token expiration, repository selection, Administration: Read-only, and any required organization approval.",
+              ]);
+            }
+          };
+          const immutable = api(`repos/${repo}/immutable-releases`);
+          if (immutable?.enabled !== true) {
+            fail("Immutable releases required", [
+              "Enable release immutability in repository Settings > General > Releases, then re-run failed jobs.",
+            ]);
+          }
+          const pages = api(`repos/${repo}/rulesets?includes_parents=true&per_page=100`, ["--paginate", "--slurp"]);
+          if (!Array.isArray(pages) || pages.some(page => !Array.isArray(page))) {
+            fail("Release settings inaccessible", [
+              "Check token expiration, repository selection, Administration: Read-only, and any required organization approval.",
+            ]);
+          }
+          const matchTag = (pattern, value, onUnsupported) => {
+            if (pattern === "~ALL") return true;
+            if (typeof pattern !== "string" || !pattern.startsWith("refs/tags/") || /[{}()]|\[\[:/u.test(pattern)) return onUnsupported;
+            let suffix = pattern.slice("refs/tags/".length);
+            while (suffix.startsWith("**/")) suffix = suffix.slice(3);
+            const literal = text => text.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
+            let expr = "^";
+            for (let i = 0; i < suffix.length; i += 1) {
+              const ch = suffix[i];
+              if (ch === "\\") {
+                if (++i === suffix.length) return onUnsupported;
+                expr += literal(suffix[i]);
+              } else if (ch === "*") expr += "[^/]*";
+              else if (ch === "?") expr += "[^/]";
+              else if (ch === "[") {
+                let j = i + 1;
+                const negated = suffix[j] === "!" || suffix[j] === "^";
+                if (negated) j += 1;
+                let members = "";
+                if (suffix[j] === "]") { members += "\\]"; j += 1; }
+                for (; j < suffix.length && suffix[j] !== "]"; j += 1) {
+                  const member = suffix[j];
+                  if (member === "\\") {
+                    if (++j === suffix.length) return onUnsupported;
+                    const escaped = suffix[j];
+                    members += ["\\", "]", "[", "^", "-"].includes(escaped) ? `\\${escaped}` : escaped;
+                  } else members += member === "^" || member === "[" ? `\\${member}` : member;
+                }
+                if (!members || suffix[j] !== "]") return onUnsupported;
+                expr += `[${negated ? "^" : ""}${members}]`;
+                i = j;
+              } else expr += literal(ch);
+            }
+            try { return new RegExp(`${expr}$`, "u").test(value); }
+            catch { return onUnsupported; }
+          };
+          let protectedTag = false;
+          for (const summary of pages.flat()) {
+            if (summary?.target !== "tag" || summary?.enforcement !== "active") continue;
+            if (!Number.isSafeInteger(summary.id) || summary.id <= 0) {
+              fail("Release settings inaccessible", ["Invalid repository ruleset identifier."]);
+            }
+            const ruleset = api(`repos/${repo}/rulesets/${summary.id}`);
+            if (ruleset?.target !== "tag" || ruleset?.enforcement !== "active") continue;
+            const rawIncludes = ruleset.conditions?.ref_name?.include;
+            const rawExcludes = ruleset.conditions?.ref_name?.exclude;
+            if (!Array.isArray(rawIncludes) || (rawExcludes !== undefined && rawExcludes !== null && !Array.isArray(rawExcludes))) continue;
+            const excludes = rawExcludes || [];
+            if (excludes.some(pattern => matchTag(pattern, tag, true))) continue;
+            const included = rawIncludes.some(pattern => matchTag(pattern, tag, false));
+            const rules = new Set((Array.isArray(ruleset.rules) ? ruleset.rules : []).map(rule => rule?.type));
+            if (included && rules.has("update") && rules.has("deletion")) {
+              protectedTag = true;
+              break;
+            }
+          }
+          if (!protectedTag) {
+            fail("Version tag protection required", [
+              "Create an active tag ruleset for v* with Restrict updates and Restrict deletions in repository Settings > Rules > Rulesets.",
+              "After saving the ruleset, re-run failed jobs. Do not move or replace the existing tag.",
+            ]);
+          }
+          appendFileSync(env.GITHUB_OUTPUT, `verified=true\nimmutable=true\nref=refs/tags/${tag}\n`);
+      - name: Resolve declared target matrix
+        id: matrix
+        env:
+          DECLARED_TARGETS: ${{ needs.prepare.outputs.targets }}
+          TAG_PROTECTION_VERIFIED: ${{ steps.protection.outputs.verified }}
+          IMMUTABLE_RELEASES_VERIFIED: ${{ steps.protection.outputs.immutable }}
+          TAG_PROTECTION_REF: ${{ steps.protection.outputs.ref }}
+        shell: node {0}
+        run: |
+          const { appendFileSync } = require("node:fs");
+          const env = process.env;
+          const runners = new Map([["desktop-universal", "ubuntu-latest"], ["windows-x86_64", "windows-latest"], ["macos-aarch64", "macos-15"]]);
+          const declared = JSON.parse(env.DECLARED_TARGETS);
+          if (!Array.isArray(declared) || new Set(declared).size !== declared.length) throw Error("Invalid target list");
+          const targets = declared.filter(target => target !== "web");
+          if (!targets.length || targets.some(target => !runners.has(target))) throw Error("Missing or unsupported desktop target");
+          const tag = env.GITHUB_EVENT_NAME === "push" && /^refs\/tags\/v[^\x00-\x1f\x7f/\s]+$/.test(env.GITHUB_REF || "");
+          if (tag && (env.GITHUB_REF_TYPE !== "tag"
+              || env.TAG_PROTECTION_VERIFIED !== "true"
+              || env.IMMUTABLE_RELEASES_VERIFIED !== "true"
+              || env.TAG_PROTECTION_REF !== env.GITHUB_REF)) {
+            throw Error("Release tag requires verified tag protection and immutable releases");
+          }
+          const include = targets.map(target => ({ target, runner: runners.get(target) }));
+          appendFileSync(env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
+  build-target:
+    needs: policy
+    outputs:
+      desktop-universal: ${{ matrix.target == 'desktop-universal' && steps.upload.outputs.artifact-id || '' }}
+      windows-x86_64: ${{ matrix.target == 'windows-x86_64' && steps.upload.outputs.artifact-id || '' }}
+      macos-aarch64: ${{ matrix.target == 'macos-aarch64' && steps.upload.outputs.artifact-id || '' }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.policy.outputs.matrix) }}
+    steps:
+      - name: Record Apple Silicon build environment
+        if: matrix.target == 'macos-aarch64'
+        env:
+          BUILD_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          echo "$BUILD_ENVIRONMENT $(uname -m) macOS $(sw_vers -productVersion)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '>=24.24.0 <25.0.0'
+          check-latest: true
+          package-manager-cache: false
+      - name: Locate the native Go workspace or module
+        id: native_go
+        if: matrix.target == 'macos-aarch64' || matrix.target == 'windows-x86_64'
+        shell: node {0}
+        run: |
+          const { execFileSync } = require("node:child_process");
+          const { appendFileSync, readFileSync } = require("node:fs");
+          const files = execFileSync("git", ["ls-files", "-z", "--", "go.work", "go.mod", ":(glob)*/go.mod"], { encoding: "utf8" }).split("\0").filter(Boolean);
+          // A root workspace or module takes precedence. Never guess between sibling modules.
+          const file = ["go.work", "go.mod"].find(name => files.includes(name)) ?? (files.length === 1 ? files[0] : null);
+          if (!file || /[\r\n]/.test(file)) process.exit(0);
+          if (!/^(?:go |toolchain go)1\.\d+(?:\.\d+)?(?:\s|$)/m.test(readFileSync(file, "utf8"))) process.exit(0);
+          appendFileSync(process.env.GITHUB_OUTPUT, `file=${file}\ntoolchain=${process.env.GOTOOLCHAIN ?? ""}\n`);
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: steps.native_go.outputs.file != ''
+        with:
+          go-version-file: ${{ steps.native_go.outputs.file }}
+          cache: false
+      - name: Restore App toolchain selection after setup-go sets GOTOOLCHAIN=local
+        if: steps.native_go.outputs.file != ''
+        env:
+          ORIGINAL_GOTOOLCHAIN: ${{ steps.native_go.outputs.toolchain }}
+        shell: bash
+        run: echo "GOTOOLCHAIN=$ORIGINAL_GOTOOLCHAIN" >> "$GITHUB_ENV"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Test declared target
+        run: pnpm exec nimi-app test
+      - name: Build development target
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        env:
+          NIMI_APP_TARGET: ${{ matrix.target }}
+        shell: pwsh
+        run: pnpm exec nimi-app build --target $env:NIMI_APP_TARGET
+      - name: Build production target
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          NIMI_APP_TARGET: ${{ matrix.target }}
+          NIMI_APP_PRODUCTION: true
+        shell: pwsh
+        run: pnpm exec nimi-app build --target $env:NIMI_APP_TARGET --production
+      - name: Require build to preserve the tracked source tree
+        shell: bash
+        run: test -z "$(git status --porcelain)"
+      - name: Pack development target
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        env:
+          NIMI_APP_TARGET: ${{ matrix.target }}
+        shell: pwsh
+        run: pnpm exec nimi-app pack --target $env:NIMI_APP_TARGET
+      - name: Verify native trust and pack production target
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          NIMI_APP_TARGET: ${{ matrix.target }}
+        shell: pwsh
+        run: pnpm exec nimi-app pack --target $env:NIMI_APP_TARGET --production
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: nimi-app-${{ matrix.target }}
+          path: |
+            dist/nimi-app/*.nimiapp
+            dist/nimi-app/*.target.json
+            dist/nimi-app/*.app-info.json
+          if-no-files-found: error
+  artifacts:
+    needs: [policy, build-target]
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.bind.outputs.matrix }}
+      ids: ${{ steps.bind.outputs.ids }}
+    steps:
+      - name: Bind each target to its build job upload
+        id: bind
+        env:
+          HOSTED: ${{ needs.policy.outputs.matrix }}
+          HOSTED_IDS: ${{ toJSON(needs.build-target.outputs) }}
+          HOSTED_RESULT: ${{ needs.build-target.result }}
+        shell: node {0}
+        run: |
+          const { appendFileSync } = require("node:fs");
+          const env = process.env;
+          const hosted = JSON.parse(env.HOSTED).include;
+          if (env.HOSTED_RESULT !== (hosted.length ? "success" : "skipped")) throw Error("Hosted build incomplete");
+          const ids = JSON.parse(env.HOSTED_IDS || "{}") || {};
+          const include = hosted.map(({ target }) => ({ target, id: ids[target] }));
+          const uploads = include.map(entry => entry.id);
+          if (!uploads.length || uploads.some(id => !/^[1-9][0-9]*$/.test(id)) || new Set(uploads).size !== uploads.length) throw Error("Missing or duplicate upload ID");
+          appendFileSync(env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\nids=${uploads.join(",")}\n`);
+  attest-target:
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.artifacts.outputs.matrix) }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ matrix.id }}
+          path: attest-assets
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: attest-assets/*.nimiapp
+  aggregate:
+    needs: artifacts
+    if: ${{ !cancelled() && needs.artifacts.result == 'success' }}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '>=24.24.0 <25.0.0'
+          check-latest: true
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.artifacts.outputs.ids }}
+          path: ${{ runner.temp }}/target-assets
+      - name: Collect one complete artifact per declared desktop target
+        id: collect
+        env:
+          MATRIX: ${{ needs.artifacts.outputs.matrix }}
+        shell: node {0}
+        run: |
+          const { constants, copyFileSync, mkdirSync, readdirSync, readFileSync } = require("node:fs");
+          const out = "dist/nimi-app";
+          mkdirSync(out, { recursive: true });
+          if (readdirSync(out).length) throw Error("Expected an empty aggregate directory");
+          const { include } = JSON.parse(process.env.MATRIX);
+          const input = `${process.env.RUNNER_TEMP}/target-assets`;
+          if (include.length > 1 && readdirSync(input).length !== include.length) throw Error("Unexpected desktop artifact count");
+          for (const { target } of include) {
+            // download-artifact v8 extracts one match directly into the requested path.
+            const dir = include.length === 1 ? input : `${input}/nimi-app-${target}`;
+            const files = readdirSync(dir);
+            const meta = files.find(file => file.endsWith(`-${target}.target.json`));
+            const stem = meta?.slice(0, -".target.json".length);
+            if (!meta || files.length !== 3 || !files.includes(`${stem}.nimiapp`) || !files.includes(`${stem}.app-info.json`)
+                || JSON.parse(readFileSync(`${dir}/${meta}`)).target_id !== target) throw Error(`Invalid artifact for ${target}`);
+            for (const file of files) copyFileSync(`${dir}/${file}`, `${out}/${file}`, constants.COPYFILE_EXCL);
+          }
+      - run: pnpm exec nimi-app pack --aggregate
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: nimi-app-release-candidate
+          path: |
+            dist/nimi-app/*.nimiapp
+            dist/nimi-app/*.target.json
+            dist/nimi-app/*.app-info.json
+            dist/nimi-app/*.candidate.json
+          if-no-files-found: error
+  release:
+    if: ${{ !cancelled() && needs.aggregate.result == 'success' && needs.attest-target.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: [aggregate, attest-target]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.aggregate.outputs.artifact_id || 'invalid' }}
+          path: release-assets
+      - name: Publish the immutable GitHub Release set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          verify_release() {
+            local verification_log
+            verification_log=$(mktemp)
+            for attempt in 1 2 3 4 5 6; do
+              if gh release verify "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >"$verification_log" 2>&1; then
+                cat "$verification_log"
+                rm "$verification_log"
+                return 0
+              fi
+              cat "$verification_log"
+              if ! grep -q "no attestations for tag" "$verification_log" || test "$attempt" = 6; then
+                rm "$verification_log"
+                echo "::error title=Release verification failed::Inspect the error above. A published immutable Release must not be replaced; re-run failed jobs after its proof is available."
+                return 1
+              fi
+              echo "Waiting for GitHub to make the new immutable Release attestation available (attempt $attempt/6)."
+              sleep 10
+            done
+          }
+          assets=(release-assets/*.nimiapp release-assets/*.app-info.json release-assets/*.candidate.json)
+          test "${#assets[@]}" -gt 0
+          expected=$(printf '%s\n' "${assets[@]##*/}" | jq -R -s -c 'split("\n")[:-1] | sort')
+          if release_id=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId 2>/dev/null); then
+            release_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id")
+            existing=$(jq -c '.assets | map(.name) | sort' <<<"$release_json")
+            unexpected=$(jq -n --argjson existing "$existing" --argjson expected "$expected" '$existing - $expected | length')
+            test "$unexpected" -eq 0
+            if test "$(jq -r .draft <<<"$release_json")" = false; then
+              test "$existing" = "$expected"
+              verify_release
+              for asset in "${assets[@]}"; do gh release verify-asset "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY"; done
+              exit 0
+            fi
+          else
+            tag_object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" --jq .message > release-notes.md
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+            release_id=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)
+            release_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id")
+          fi
+          verify_dir=$(mktemp -d)
+          for asset in "${assets[@]}"; do
+            name=$(basename "$asset")
+            if jq -e --arg name "$name" '.assets[] | select(.name == $name)' <<<"$release_json" >/dev/null; then
+              gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$verify_dir"
+              cmp "$asset" "$verify_dir/$name"
+            else
+              gh release upload "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          verify_release
+          for asset in "${assets[@]}"; do gh release verify-asset "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY"; done

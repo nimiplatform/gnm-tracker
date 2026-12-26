@@ -1,0 +1,52 @@
+<div class="control-group">
+  <div class="group-header-row">
+    <h2 class="group-label">Quick Expression Presets</h2>
+    <button id="btn-reset-rig" class="text-btn" type="button">Reset All</button>
+  </div>
+  <div class="preset-grid">
+    <button class="preset-btn" data-preset="neutral" type="button">Neutral</button>
+    <button class="preset-btn" data-preset="smile" type="button">Smile</button>
+    <button class="preset-btn" data-preset="surprise" type="button">Surprise</button>
+    <button class="preset-btn" data-preset="wink" type="button">Wink</button>
+    <button class="preset-btn" data-preset="tongue" type="button">Tongue Out</button>
+    <button class="preset-btn" data-preset="frown" type="button">Frown</button>
+  </div>
+</div>
+
+<div class="control-group">
+  <h2 class="group-label">Head &amp; Eye Gaze Pose</h2>
+  <label class="slider-row">
+    <div class="slider-meta"><span>Head Yaw</span><span id="val-head-yaw" class="mono-stat">0°</span></div>
+    <input id="rng-head-yaw" type="range" min="-45" max="45" step="1" value="0" />
+  </label>
+  <label class="slider-row">
+    <div class="slider-meta"><span>Head Pitch</span><span id="val-head-pitch" class="mono-stat">0°</span></div>
+    <input id="rng-head-pitch" type="range" min="-35" max="35" step="1" value="0" />
+  </label>
+  <label class="slider-row">
+    <div class="slider-meta"><span>Head Roll</span><span id="val-head-roll" class="mono-stat">0°</span></div>
+    <input id="rng-head-roll" type="range" min="-35" max="35" step="1" value="0" />
+  </label>
+  <label class="slider-row">
+    <div class="slider-meta"><span>Eye Gaze Yaw</span><span id="val-eye-yaw" class="mono-stat">0°</span></div>
+    <input id="rng-eye-yaw" type="range" min="-28" max="28" step="1" value="0" />
+  </label>
+  <label class="slider-row">
+    <div class="slider-meta"><span>Eye Gaze Pitch</span><span id="val-eye-pitch" class="mono-stat">0°</span></div>
+    <input id="rng-eye-pitch" type="range" min="-16" max="16" step="1" value="0" />
+  </label>
+</div>
+
+<div class="control-group">
+  <div class="group-header-row">
+    <h2 class="group-label">68 OpenXR Blendshapes</h2>
+    <input
+      id="input-blendshape-filter"
+      class="filter-input"
+      type="search"
+      placeholder="Filter channels…"
+      aria-label="Filter OpenXR blendshapes"
+    />
+  </div>
+  <div id="blendshape-sliders" class="blendshape-list"></div>
+</div>

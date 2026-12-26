@@ -1,6 +1,7 @@
 {
   "name": "gnm-tracker",
   "version": "0.2.0",
+  "packageManager": "pnpm@10.34.9",
   "type": "module",
   "description": "100% client-side, zero-backend facial & Khronos OpenXR 3D avatar tracking library (Pure WGSL WebGPU + MediaPipe Turbo 60) for Three.js and any WebGL/WebGPU engine",
   "main": "./dist-lib/index.js",
@@ -42,25 +43,32 @@
     "blendshapes",
     "arkit"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
-    "dev": "vite --host",
-    "test": "npm run test:sdk && npm run test:avatars && npm run test:types",
+    "dev:standalone": "vite --config vite.standalone.config.ts --host",
+    "dev:renderer": "vite --host 127.0.0.1 --port 5627 --strictPort",
+    "test": "npm run test:sdk && npm run test:avatars && npm run test:motion && npm run test:types",
+    "test:motion": "node scripts/test_motion.mjs",
     "test:avatars": "node scripts/test_avatars.mjs",
     "test:sdk": "node scripts/test_sdk.mjs",
     "test:types": "npm run build:lib && node scripts/test_package_types.mjs",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build --config vite.standalone.config.ts",
+    "build:nimi": "tsc -p tsconfig.nimi.json --noEmit && vite build",
+    "test:app": "tsc -p tsconfig.nimi.json --noEmit && node scripts/test_projects.mjs && pnpm run test",
     "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json && node scripts/fix_type_imports.mjs",
     "prepack": "npm run build:lib",
-    "preview": "vite preview --host",
-    "typecheck": "tsc --noEmit"
+    "preview": "vite preview --config vite.standalone.config.ts --host",
+    "typecheck": "tsc --noEmit",
+    "dev": "nimi-app dev --shell electron",
+    "dev:shell": "nimi-app dev",
+    "sync": "nimi-app sync",
+    "pack": "nimi-app pack"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",
     "@webgpu/types": "^0.1.74",
-    "onnxruntime-web": "^1.31.1"
+    "onnxruntime-web": "^1.31.1",
+    "@nimiplatform/sdk": "^0.27.1",
+    "@nimiplatform/app-shell": "^0.28.0"
   },
   "peerDependencies": {
     "three": ">=0.160.0"
@@ -74,6 +82,9 @@
     "@types/three": "^0.176.0",
     "three": "^0.176.0",
     "typescript": "^5.8.0",
-    "vite": "^6.3.0"
-  }
+    "vite": "^8.4.2",
+    "@nimiplatform/app-tools": "^0.18.4",
+    "@nimiplatform/nimi-coding": "^0.7.1"
+  },
+  "private": true
 }

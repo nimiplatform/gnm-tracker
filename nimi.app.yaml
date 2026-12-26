@@ -1,0 +1,39 @@
+schema_version: 2
+app_id: org.nimiplatform.gnm-tracker
+profile: standalone
+manifest_role: submitted-input
+carriers: [managed-web]
+locales:
+  en:
+    display_name: GNM Tracker
+    summary: Capture facial motion from a video, pose a 3D character or create a rigged head from a portrait on your PC.
+  zh:
+    display_name: GNM Tracker
+    summary: 从单人视频提取面部动作、手调三维角色，或在电脑上用一张正面照制作可驱动的头模。
+access_mode: guest-preview
+surface_tone: dark
+app_access: [runtime.consume]
+storage_policy:
+  kind: nimi-mediated-default
+ai_slots:
+  - slot_id: motion
+    capability_contract: vision.face_track
+    label: Face tracking
+    required: false
+    local_only: true
+  - slot_id: head
+    capability_contract: vision.head_reconstruct
+    label: Head reconstruction
+    required: false
+    local_only: true
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:nimi
+  test_command: pnpm run test:app
+metadata:
+  icon: assets/app-icon.png
+  homepage_url: https://github.com/nimiplatform/gnm-tracker
+  support_url: https://github.com/nimiplatform/gnm-tracker/issues
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:5627

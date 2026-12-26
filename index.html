@@ -76,6 +76,7 @@
           <div class="brand-block">
             <h1 class="brand-title">GNM Tracker</h1>
             <span id="runtime-badge" class="runtime-badge">Initializing…</span>
+            <span id="motion-name" class="runtime-badge motion-only"></span>
           </div>
 
           <div class="telemetry-strip" aria-live="polite">
@@ -83,6 +84,7 @@
             <span class="stat-sep">·</span>
             <span id="latency-readout" class="mono-stat">-- ms</span>
           </div>
+          <span id="motion-status" class="motion-only mono-stat"></span>
         </header>
 
         <!-- Camera / Media PiP Preview + 729-Landmark Overlay -->
@@ -124,6 +126,7 @@
 
         <!-- Bottom Floating Control Dock (Mobile Thumb-First) -->
         <nav class="control-dock" aria-label="Primary Controls">
+          <div id="file-error" role="alert" hidden></div>
           <div class="dock-row dock-top-strip">
             <div class="dock-avatars" role="group" aria-label="Select OpenXR Avatar">
               <button class="avatar-chip active" data-avatar="avatar1.glb" type="button">Bloop</button>
@@ -132,11 +135,9 @@
               <button class="avatar-chip" data-avatar="avatar4.glb" type="button">Zorp</button>
               <button class="avatar-chip" data-avatar="santa-cartoon.glb" type="button">Santa</button>
               <button class="avatar-chip" data-avatar="santa.glb" type="button">Real Santa</button>
-              <label class="avatar-chip upload-chip" title="Load custom OpenXR .glb avatar">
-                + GLB
-                <input id="input-custom-glb" type="file" accept=".glb,.gltf" hidden />
-              </label>
             </div>
+            <button class="avatar-chip upload-chip" id="btn-custom-glb" type="button" title="Load custom OpenXR .glb avatar">+ GLB</button>
+            <input id="input-custom-glb" type="file" accept=".glb,.gltf" hidden />
             <div class="mode-segmented" role="group" aria-label="Tracker Engine">
               <button
                 id="btn-mode-gnm"
@@ -159,6 +160,11 @@
             </div>
           </div>
 
+          <div class="dock-row motion-only">
+            <button id="btn-motion-play" class="action-btn primary" type="button">Play</button>
+            <input id="motion-seek" type="range" min="0" step="any" aria-label="Motion timeline" />
+            <span id="motion-time" class="mono-stat"></span>
+          </div>
           <div class="dock-row dock-actions">
             <button id="btn-camera" class="action-btn primary" type="button">
               <span class="btn-icon">●</span>
@@ -177,15 +183,19 @@
             <button id="btn-calibrate" class="action-btn" type="button" title="Anchor neutral head & gaze pose">
               Zero Pose
             </button>
+            <button id="btn-motion" class="action-btn" type="button" title="Open a local motion JSON file">Motion</button>
+            <input id="input-motion" type="file" accept=".json,application/json" hidden />
+            <button id="btn-motion-mirror" class="action-btn motion-only" type="button" aria-pressed="false">Mirror</button>
             <button id="btn-drawer" class="action-btn" type="button" aria-expanded="false" aria-controls="controls-drawer">
               Controls
             </button>
+            <button id="btn-motion-close" class="action-btn motion-only" type="button">Close motion</button>
           </div>
         </nav>
       </main>
 
       <!-- Collapsible Studio Inspector & Manual OpenXR Rig Drawer -->
-      <aside id="controls-drawer" class="controls-drawer" aria-hidden="true">
+      <aside id="controls-drawer" class="controls-drawer" aria-hidden="true" inert>
         <div class="drawer-header">
           <div class="drawer-tabs" role="tablist">
             <button class="tab-btn active" data-tab="tracking" role="tab" aria-selected="true" type="button">
@@ -284,60 +294,7 @@
         </div>
 
         <!-- Tab 2: Manual OpenXR Blendshape & Pose Controls -->
-        <div id="tab-rig" class="drawer-panel" role="tabpanel">
-          <div class="control-group">
-            <div class="group-header-row">
-              <h2 class="group-label">Quick Expression Presets</h2>
-              <button id="btn-reset-rig" class="text-btn" type="button">Reset All</button>
-            </div>
-            <div class="preset-grid">
-              <button class="preset-btn" data-preset="neutral" type="button">Neutral</button>
-              <button class="preset-btn" data-preset="smile" type="button">Smile</button>
-              <button class="preset-btn" data-preset="surprise" type="button">Surprise</button>
-              <button class="preset-btn" data-preset="wink" type="button">Wink</button>
-              <button class="preset-btn" data-preset="tongue" type="button">Tongue Out</button>
-              <button class="preset-btn" data-preset="frown" type="button">Frown</button>
-            </div>
-          </div>
-
-          <div class="control-group">
-            <h2 class="group-label">Head &amp; Eye Gaze Pose</h2>
-            <label class="slider-row">
-              <div class="slider-meta"><span>Head Yaw</span><span id="val-head-yaw" class="mono-stat">0°</span></div>
-              <input id="rng-head-yaw" type="range" min="-45" max="45" step="1" value="0" />
-            </label>
-            <label class="slider-row">
-              <div class="slider-meta"><span>Head Pitch</span><span id="val-head-pitch" class="mono-stat">0°</span></div>
-              <input id="rng-head-pitch" type="range" min="-35" max="35" step="1" value="0" />
-            </label>
-            <label class="slider-row">
-              <div class="slider-meta"><span>Head Roll</span><span id="val-head-roll" class="mono-stat">0°</span></div>
-              <input id="rng-head-roll" type="range" min="-35" max="35" step="1" value="0" />
-            </label>
-            <label class="slider-row">
-              <div class="slider-meta"><span>Eye Gaze Yaw</span><span id="val-eye-yaw" class="mono-stat">0°</span></div>
-              <input id="rng-eye-yaw" type="range" min="-28" max="28" step="1" value="0" />
-            </label>
-            <label class="slider-row">
-              <div class="slider-meta"><span>Eye Gaze Pitch</span><span id="val-eye-pitch" class="mono-stat">0°</span></div>
-              <input id="rng-eye-pitch" type="range" min="-16" max="16" step="1" value="0" />
-            </label>
-          </div>
-
-          <div class="control-group">
-            <div class="group-header-row">
-              <h2 class="group-label">68 OpenXR Blendshapes</h2>
-              <input
-                id="input-blendshape-filter"
-                class="filter-input"
-                type="search"
-                placeholder="Filter channels…"
-                aria-label="Filter OpenXR blendshapes"
-              />
-            </div>
-            <div id="blendshape-sliders" class="blendshape-list"></div>
-          </div>
-        </div>
+        <div id="tab-rig" class="drawer-panel" role="tabpanel"></div>
       </aside>
     </div>
     <script type="module" src="/src/main.ts"></script>

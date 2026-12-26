@@ -1,5 +1,24 @@
 # GNM Tracker — Real-Time OpenXR Face Tracking & 3D Avatar Studio
 
+This unofficial fork of [GNM Tracker](https://github.com/d-nyamkhuu/gnm-tracker/tree/e08e484bece40b1e5a53c2f0935c8eef03cd0216) is maintained by Nimi. The upstream baseline is `e08e484bece40b1e5a53c2f0935c8eef03cd0216`. This edition adds a Nimi desktop entry, local portrait reconstruction, saved projects and playback of timestamped facial motion. [Report issues with this fork](https://github.com/nimiplatform/gnm-tracker/issues).
+
+See [Nimi’s open source adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md). Upstream maintainers can contact [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai) to take over maintenance or request removal.
+
+## Nimi desktop edition
+
+The desktop renderer uses Nimi for local video motion capture, portrait reconstruction and project storage. Configure each task independently. See [the Home introduction](NIMI_APP.md) for supported inputs and controls.
+
+**Desktop development requires matching Nimi packages.** The checked-in lockfiles resolve public releases. SDK 0.27.1 and App Tools 0.18.4 lack the task types and capability IDs for `vision.face_track` and `vision.head_reconstruct`. With those versions, desktop validation and compilation fail.
+
+1. Use Node.js 24.24 and pnpm 10.34.9 with a Windows x64 build of Nimi Home and Runtime that supports [both capabilities](https://github.com/nimiplatform/nimi/commit/3a1b292b8fcd3d71573e1ad2cd6e52942a676f62).
+2. For development against unpublished changes, use matching builds of `@nimiplatform/sdk`, `@nimiplatform/app-shell` and `@nimiplatform/app-tools` from the same Nimi revision. Follow the [local package instructions](.agents/skills/nimi-app-lifecycle/references/upgrade-platform.md#local-tarball-iteration-vs-public-release). Keep archive overrides and the resulting lockfile changes local.
+3. Run `pnpm install`, `pnpm exec nimi-app check`, `pnpm exec nimi-app test` and `pnpm exec nimi-app build --target desktop-universal`.
+4. Enable Developer Mode in Home. Run `pnpm exec nimi-app dev` for the first registration. On later launches, use `pnpm exec nimi-app dev --list-registrations` and `pnpm exec nimi-app dev --resume <selector>` to keep existing projects.
+
+## Standalone edition
+
+The standalone web app and library build with the public dependencies in `package-lock.json`. Running `npm ci` replaces the installed packages. Run `pnpm install` after configuring the desktop dependencies to switch back.
+
 Real-time facial, gaze, and tongue tracking powered by [Google GNM v4.0](https://google.github.io/GNM/prediction/) driving rigged Khronos OpenXR (`XR_ANDROID_face_tracking`, 68 channels) 3D avatars — **100% locally** in the browser (WebGPU / WASM) or natively on desktop NVIDIA GPUs (TensorRT 11.5).
 
 - **Live Browser Demo:** https://d-nyamkhuu.github.io/gnm-tracker/
@@ -23,25 +42,32 @@ Real-time facial, gaze, and tongue tracking powered by [Google GNM v4.0](https:/
 
 ## Quick Start (Web App)
 
-**Prerequisites:** Node.js 18+ and npm.
+**Prerequisites:** Node.js 24.24 and npm.
 
 ```bash
-npm install
-npm run dev
+npm ci
+npm run dev:standalone
 ```
 
 Open the local URL printed by Vite. To test on a **mobile phone camera**, browsers require **HTTPS**:
 - Use the hosted demo at https://d-nyamkhuu.github.io/gnm-tracker/, or
 - Tunnel your dev server with `cloudflared tunnel --url http://127.0.0.1:5173`.
 
-Build commands:
+### Play a saved performance
+
+Choose **Motion** to open a local version 1 motion JSON file. Press **Play** or drag the timeline to inspect a pose. The player follows the original frame timestamps. During untracked sections, marked in red, the avatar returns to neutral. **Mirror** changes only the display.
+
+Select another avatar or use **+ GLB** to add one for this session. Four-joint heads with `neck`, `head`, `left_eye`, `right_eye` and the 68 OpenXR morph targets can share the same motion as the built-in characters. Under **Controls → OpenXR Rig**, editing a pose pauses playback. Playing or seeking returns to the recording. **Close motion** restores the camera and media controls.
+
+### Build and test
 
 ```bash
 npm run build         # Static web app -> dist/
 npm run build:lib     # Reusable ESM SDK + .d.ts types -> dist-lib/
 npm test              # All tests below
 npm run test:sdk      # Tracker, fitter and avatar-driver regressions (no GPU or camera needed)
-npm run test:avatars  # Verify all 4 .glb avatars across 68 direct + 68 mirrored channels
+npm run test:avatars  # Verify all 6 built-in avatars across 68 direct + 68 mirrored channels
+npm run test:motion   # Motion file validation, timing, eye and head rotation
 npm run test:types    # Build the SDK and typecheck a consumer project against it
 ```
 
